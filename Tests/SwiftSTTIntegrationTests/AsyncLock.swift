@@ -16,6 +16,11 @@ actor AsyncLock {
     private var isHeld = false
     private var waiters: [Waiter] = []
 
+    /// The number of callers queued behind the holder.
+    ///
+    /// Tests read it to know a caller is queued before they start the next one.
+    var waiterCount: Int { waiters.count }
+
     /// Takes the lock, waiting behind earlier callers when it is held.
     func acquire() async throws {
         if !isHeld {

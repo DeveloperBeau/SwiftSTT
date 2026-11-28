@@ -103,10 +103,9 @@ extension IntegrationRun {
                         + " ask what you can do for your country.\n"
                 )
                 #expect(wer.referenceWordCount == 22)
-                #expect(
-                    score.meetsThreshold,
-                    "WER \(percent)% is not below the threshold. Hypothesis: \(hypothesis)"
-                )
+                score.expectMeetsThreshold(hypothesis: hypothesis)
+                // 0 is the expected error count for this committed recording.
+                #expect(wer.errors == 0)
                 scored()
                 FixtureScoredCheck.markScored()
             }

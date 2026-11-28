@@ -23,16 +23,18 @@ struct PreparedModel {
     ///
     /// Two callers with their own downloaders would otherwise both download into the
     /// same cache, and one could remove the file the other is about to use.
-    private static let lock = AsyncLock()
+    static let sharedLock = AsyncLock()
 
     /// Uses the cached model, or downloads it when it is not cached.
     ///
     /// Callers run one at a time, so a caller that waited finds the model cached and
     /// makes no request. A failed download throws its error. A download that ends
     /// without the model on disk throws `modelFileMissing` from the bundle lookup.
+    /// Only a test of the lock hand-over passes its own `lock`.
     static func prepare(
         _ model: WhisperModel,
-        using downloader: ModelDownloader
+        using downloader: ModelDownloader,
+        lock: AsyncLock = sharedLock
     ) async throws -> PreparedModel {
         try await lock.acquire()
         do {

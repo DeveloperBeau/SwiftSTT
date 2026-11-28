@@ -16,10 +16,24 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     static let answerDelay = DispatchTimeInterval.milliseconds(200)
 
     private static let requestCounts = Mutex<[String: Int]>([:])
+    private static let answeredStatuses = Mutex<[String: [Int]]>([:])
+    private static let requestAction = Mutex<(@Sendable (String) -> Void)?>(nil)
 
-    /// Forgets every request counted so far.
+    /// Forgets every request and status recorded so far, and any request action.
     static func reset() {
         requestCounts.withLock { $0 = [:] }
+        answeredStatuses.withLock { $0 = [:] }
+        requestAction.withLock { $0 = nil }
+    }
+
+    /// Runs `action` with the file name of each request before the request is answered.
+    static func onRequest(_ action: @escaping @Sendable (String) -> Void) {
+        requestAction.withLock { $0 = action }
+    }
+
+    /// The HTTP status of each answer sent for `fileName`, oldest first.
+    static func statuses(for fileName: String) -> [Int] {
+        answeredStatuses.withLock { $0[fileName, default: []] }
     }
 
     /// The number of requests whose URL ends in `fileName`.
@@ -50,6 +64,7 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         }
         let fileName = url.lastPathComponent
         Self.requestCounts.withLock { $0[fileName, default: 0] += 1 }
+        Self.requestAction.withLock { $0 }?(fileName)
         let isModel = fileName == "ggml-tiny.bin"
         let body = isModel ? Self.modelBytes : Data()
         let response = HTTPURLResponse(
@@ -58,6 +73,10 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         DispatchQueue.global().asyncAfter(deadline: .now() + Self.answerDelay) {
             [self] in
             if let response {
+                // Read back from the response, so the record is what was sent.
+                Self.answeredStatuses.withLock {
+                    $0[fileName, default: []].append(response.statusCode)
+                }
                 client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             }
             client?.urlProtocol(self, didLoad: body)

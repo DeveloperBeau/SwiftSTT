@@ -29,6 +29,22 @@ struct AccuracyFixtureScoreTests {
         #expect(!score.meetsThreshold)
     }
 
+    @Test("The accuracy test's threshold assertion fails on three word errors in 22")
+    func thresholdAssertionFailsOnThreeErrors() throws {
+        // Americans to citizens, you to me, your to the.
+        let hypothesis =
+            "And so my fellow citizens, ask not what your country can do for me,"
+            + " ask what you can do for the country."
+        let score = try AccuracyFixtureScore(hypothesis: hypothesis)
+
+        // The known issue is required: this test fails when the assertion records none.
+        withKnownIssue("The assertion must reject this score") {
+            score.expectMeetsThreshold(hypothesis: hypothesis)
+        } matching: { issue in
+            issue.comments.contains { $0.rawValue.hasPrefix("WER 13.6% is not below") }
+        }
+    }
+
     @Test("Two word errors in 22 (9.1%) meet the accuracy threshold")
     func twoErrorsPass() throws {
         // Americans to citizens, you to me.

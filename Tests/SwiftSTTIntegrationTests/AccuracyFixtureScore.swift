@@ -1,3 +1,6 @@
+import Foundation
+import Testing
+
 /// A transcription of the fixture scored against the bundled hand-written transcript.
 ///
 /// The accuracy test and its default-gate checks both go through this type, so the
@@ -24,6 +27,22 @@ struct AccuracyFixtureScore {
     init(hypothesis: String) throws {
         reference = try AccuracyFixture.expectedTranscript
         wordErrorRate = WordErrorRate(reference: reference, hypothesis: hypothesis)
+    }
+
+    /// Records a test failure unless the score meets the threshold.
+    ///
+    /// The accuracy test asserts through this, so a default-gate check can send it a
+    /// failing score without a model.
+    func expectMeetsThreshold(
+        hypothesis: String, sourceLocation: SourceLocation = #_sourceLocation
+    ) {
+        let percent = (wordErrorRate.rate * 100)
+            .formatted(.number.precision(.fractionLength(1)))
+        #expect(
+            meetsThreshold,
+            "WER \(percent)% is not below the threshold. Hypothesis: \(hypothesis)",
+            sourceLocation: sourceLocation
+        )
     }
 
     /// The pass or fail decision: a rate passes only when it is below the threshold.
