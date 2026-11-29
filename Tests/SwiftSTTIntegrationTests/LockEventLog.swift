@@ -24,14 +24,20 @@ final class LockEventLog: Sendable {
     /// The caller records `<name> acquired` while it holds the lock, or
     /// `<name> cancelled`. It then releases the lock unless `keepsLock` is true. The
     /// test never awaits the task itself, so a caller that is never resumed cannot hang
-    /// the test.
+    /// the test. With `cancelsItselfFirst` the caller is already cancelled when it asks
+    /// for the lock.
     @discardableResult
     func startCaller(
         _ name: String,
         on lock: AsyncLock,
-        keepsLock: Bool = false
+        keepsLock: Bool = false,
+        priority: TaskPriority? = nil,
+        cancelsItselfFirst: Bool = false
     ) -> Task<Void, Never> {
-        Task {
+        Task(priority: priority) {
+            if cancelsItselfFirst {
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
             do {
                 try await lock.acquire()
                 append("\(name) acquired")

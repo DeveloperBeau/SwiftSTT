@@ -91,6 +91,48 @@ struct PreparedModelDownloadTests {
         #expect(!FileManager.default.fileExists(atPath: modelFile.path))
     }
 
+    @Test("A model on disk is used while the same downloader still has a download in flight")
+    func cachedModelIsUsedDuringDownload() async throws {
+        defer { try? FileManager.default.removeItem(at: cache) }
+        // Releases the held answer even when the test fails early.
+        defer { StubURLProtocol.reset() }
+        let downloader = ModelDownloader(
+            cacheDirectory: cache, urlSession: StubURLProtocol.makeSession())
+        StubURLProtocol.holdAnswers(for: "ggml-tiny.bin")
+        let inFlight = try await downloader.download(.tiny)
+        try await BoundedWaitTimedOut.wait(for: "the model request to be in flight") {
+            StubURLProtocol.heldAnswerCount == 1
+        }
+        try FileManager.default.createDirectory(
+            at: modelFile().deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("stub tiny model bytes".utf8).write(to: modelFile())
+        try Data().write(to: cache.appendingPathComponent("tiny/.complete"))
+
+        let prepared = try await PreparedModel.prepare(.tiny, using: downloader)
+
+        #expect(prepared.wasDownloaded == false)
+        #expect(prepared.label == "tiny model: cached")
+        #expect(
+            prepared.bundle.ggmlModelURL.standardizedFileURL.path
+                == modelFile().standardizedFileURL.path)
+        #expect(try Data(contentsOf: modelFile()) == Data("stub tiny model bytes".utf8))
+        // The download was still waiting for its first answer the whole time.
+        #expect(StubURLProtocol.heldAnswerCount == 1)
+        #expect(StubURLProtocol.statuses(for: "ggml-tiny.bin") == [])
+
+        StubURLProtocol.releaseHeldAnswers()
+        let finished = Mutex(false)
+        let drain = Task {
+            for try await _ in inFlight {}
+            finished.withLock { $0 = true }
+        }
+        try await BoundedWaitTimedOut.wait(for: "the released download to finish") {
+            finished.withLock { $0 }
+        }
+        try await drain.value
+        #expect(StubURLProtocol.requestCount(for: "ggml-tiny.bin") == 1)
+    }
+
     @Test("Two concurrent prepares on one empty cache make one request")
     func concurrentPreparesMakeOneRequest() async throws {
         defer { try? FileManager.default.removeItem(at: cache) }

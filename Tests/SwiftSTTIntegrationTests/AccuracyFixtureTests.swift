@@ -103,11 +103,8 @@ extension IntegrationRun {
                         + " ask what you can do for your country.\n"
                 )
                 #expect(wer.referenceWordCount == 22)
-                score.expectMeetsThreshold(hypothesis: hypothesis)
-                // 0 is the expected error count for this committed recording.
-                #expect(wer.errors == 0)
+                score.expectAccurate(hypothesis: hypothesis)
                 scored()
-                FixtureScoredCheck.markScored()
             }
         }
 

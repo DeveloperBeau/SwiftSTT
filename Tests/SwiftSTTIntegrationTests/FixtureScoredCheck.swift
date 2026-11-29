@@ -4,7 +4,8 @@ import Testing
 /// Fails a test whose body returns without scoring the fixture.
 ///
 /// The check runs outside the test body, so it also catches a return placed above
-/// every check in the body. The body reports a finished score with ``markScored()``.
+/// every check in the body. ``AccuracyFixtureScore/expectAccurate(hypothesis:sourceLocation:)``
+/// reports a finished score with ``markScored()``.
 struct FixtureScoredCheck: TestTrait, TestScoping {
 
     /// Records whether the running test has scored the fixture.

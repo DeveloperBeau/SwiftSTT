@@ -6,7 +6,8 @@ import Synchronization
 /// It claims every request, so nothing a stubbed session sends leaves the machine.
 /// `ggml-tiny.bin` gets ``modelBytes`` with status 200 and every other path gets 404.
 /// Each answer is held back for a short delay, so a caller that stops waiting early
-/// looks for the model before it has landed.
+/// looks for the model before it has landed. ``holdAnswers(for:)`` holds an answer
+/// until ``releaseHeldAnswers()``, for a test that needs a download to stay in flight.
 final class StubURLProtocol: URLProtocol, @unchecked Sendable {
 
     /// The bytes served for `ggml-tiny.bin`.
@@ -19,8 +20,17 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     private static let answeredStatuses = Mutex<[String: [Int]]>([:])
     private static let requestAction = Mutex<(@Sendable (String) -> Void)?>(nil)
 
-    /// Forgets every request and status recorded so far, and any request action.
+    private static let gate = Mutex<Gate>(Gate())
+
+    private struct Gate {
+        var heldFileNames: Set<String> = []
+        var heldAnswers: [@Sendable () -> Void] = []
+    }
+
+    /// Releases any held answer, then forgets every request and status recorded so far,
+    /// and any request action.
     static func reset() {
+        releaseHeldAnswers()
         requestCounts.withLock { $0 = [:] }
         answeredStatuses.withLock { $0 = [:] }
         requestAction.withLock { $0 = nil }
@@ -29,6 +39,27 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     /// Runs `action` with the file name of each request before the request is answered.
     static func onRequest(_ action: @escaping @Sendable (String) -> Void) {
         requestAction.withLock { $0 = action }
+    }
+
+    /// Holds the answer to each later request for `fileName` until it is released.
+    static func holdAnswers(for fileName: String) {
+        gate.withLock { _ = $0.heldFileNames.insert(fileName) }
+    }
+
+    /// The number of requests now waiting for an answer to be released.
+    static var heldAnswerCount: Int {
+        gate.withLock { $0.heldAnswers.count }
+    }
+
+    /// Sends every held answer and stops holding new ones.
+    static func releaseHeldAnswers() {
+        let answers = gate.withLock { gate in
+            defer { gate = Gate() }
+            return gate.heldAnswers
+        }
+        for answer in answers {
+            answer()
+        }
     }
 
     /// The HTTP status of each answer sent for `fileName`, oldest first.
@@ -70,8 +101,7 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         let response = HTTPURLResponse(
             url: url, statusCode: isModel ? 200 : 404, httpVersion: "HTTP/1.1",
             headerFields: ["Content-Length": "\(body.count)"])
-        DispatchQueue.global().asyncAfter(deadline: .now() + Self.answerDelay) {
-            [self] in
+        let answer: @Sendable () -> Void = { [self] in
             if let response {
                 // Read back from the response, so the record is what was sent.
                 Self.answeredStatuses.withLock {
@@ -81,6 +111,15 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
             }
             client?.urlProtocol(self, didLoad: body)
             client?.urlProtocolDidFinishLoading(self)
+        }
+        let isHeld = Self.gate.withLock { gate in
+            guard gate.heldFileNames.contains(fileName) else { return false }
+            gate.heldAnswers.append(answer)
+            return true
+        }
+        if !isHeld {
+            DispatchQueue.global().asyncAfter(
+                deadline: .now() + Self.answerDelay, execute: answer)
         }
     }
 

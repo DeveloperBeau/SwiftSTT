@@ -29,18 +29,28 @@ struct AccuracyFixtureScore {
         wordErrorRate = WordErrorRate(reference: reference, hypothesis: hypothesis)
     }
 
-    /// Records a test failure unless the score meets the threshold.
+    /// Records a test failure unless the score meets the threshold with no word errors.
     ///
     /// The accuracy test asserts through this, so a default-gate check can send it a
-    /// failing score without a model.
-    func expectMeetsThreshold(
+    /// failing score without a model. A score at or over the threshold records only the
+    /// threshold failure. It also marks the fixture as scored, so an accuracy test that
+    /// stops calling it fails.
+    func expectAccurate(
         hypothesis: String, sourceLocation: SourceLocation = #_sourceLocation
     ) {
+        FixtureScoredCheck.markScored()
         let percent = (wordErrorRate.rate * 100)
             .formatted(.number.precision(.fractionLength(1)))
         #expect(
             meetsThreshold,
             "WER \(percent)% is not below the threshold. Hypothesis: \(hypothesis)",
+            sourceLocation: sourceLocation
+        )
+        guard meetsThreshold else { return }
+        // 0 is the expected error count for the committed recording.
+        #expect(
+            wordErrorRate.errors == 0,
+            "Expected 0 word errors, found \(wordErrorRate.errors). Hypothesis: \(hypothesis)",
             sourceLocation: sourceLocation
         )
     }

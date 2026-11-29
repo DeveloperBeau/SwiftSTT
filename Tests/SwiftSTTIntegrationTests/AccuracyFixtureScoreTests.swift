@@ -39,10 +39,49 @@ struct AccuracyFixtureScoreTests {
 
         // The known issue is required: this test fails when the assertion records none.
         withKnownIssue("The assertion must reject this score") {
-            score.expectMeetsThreshold(hypothesis: hypothesis)
+            score.expectAccurate(hypothesis: hypothesis)
         } matching: { issue in
-            issue.comments.contains { $0.rawValue.hasPrefix("WER 13.6% is not below") }
+            issue.comments.contains {
+                $0.rawValue.hasPrefix("WER 13.6% is not below")
+                    && $0.rawValue.hasSuffix("Hypothesis: \(hypothesis)")
+            }
         }
+    }
+
+    @Test("The accuracy test's error count assertion fails on one word error in 22")
+    func errorCountAssertionFailsOnOneError() throws {
+        // Americans to citizens.
+        let hypothesis =
+            "And so my fellow citizens, ask not what your country can do for you,"
+            + " ask what you can do for your country."
+        let score = try AccuracyFixtureScore(hypothesis: hypothesis)
+        #expect(score.wordErrorRate == WordErrorRate(errors: 1, referenceWordCount: 22))
+        #expect(score.meetsThreshold)
+
+        // The known issue is required: this test fails when the assertion records none.
+        withKnownIssue("The assertion must reject one word error") {
+            score.expectAccurate(hypothesis: hypothesis)
+        } matching: { issue in
+            issue.comments.contains {
+                $0.rawValue.hasPrefix("Expected 0 word errors, found 1.")
+                    && $0.rawValue.hasSuffix("Hypothesis: \(hypothesis)")
+            }
+        }
+    }
+
+    @Test("A transcript with no word errors passes the accuracy assertion and marks it scored")
+    func exactTranscriptPassesAndMarksScored() throws {
+        let hypothesis =
+            "And so my fellow Americans, ask not what your country can do for you,"
+            + " ask what you can do for your country."
+        let score = try AccuracyFixtureScore(hypothesis: hypothesis)
+        let record = FixtureScoredCheck.Record()
+
+        FixtureScoredCheck.$current.withValue(record) {
+            score.expectAccurate(hypothesis: hypothesis)
+        }
+
+        #expect(record.wasScored)
     }
 
     @Test("Two word errors in 22 (9.1%) meet the accuracy threshold")
