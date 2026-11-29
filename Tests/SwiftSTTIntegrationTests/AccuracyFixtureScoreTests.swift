@@ -84,6 +84,24 @@ struct AccuracyFixtureScoreTests {
         #expect(record.wasScored)
     }
 
+    @Test("A failing score still marks the fixture scored")
+    func failingScoreMarksScored() throws {
+        let hypothesis = "ask not"
+        let score = try AccuracyFixtureScore(hypothesis: hypothesis)
+        let record = FixtureScoredCheck.Record()
+
+        // The known issue is required: this test fails when the assertion records none.
+        FixtureScoredCheck.$current.withValue(record) {
+            withKnownIssue("The assertion must reject this score") {
+                score.expectAccurate(hypothesis: hypothesis)
+            } matching: { issue in
+                issue.comments.contains { $0.rawValue.hasPrefix("WER 90.9% is not below") }
+            }
+        }
+
+        #expect(record.wasScored)
+    }
+
     @Test("Two word errors in 22 (9.1%) meet the accuracy threshold")
     func twoErrorsPass() throws {
         // Americans to citizens, you to me.

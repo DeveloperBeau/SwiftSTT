@@ -17,4 +17,17 @@ struct BoundedWaitTests {
                 == "Timed out waiting for a thing that never happens"
         }
     }
+
+    @Test("A wait in an already cancelled task throws a cancellation error before its deadline")
+    func waitInCancelledTaskThrowsCancellation() async {
+        let clock = ContinuousClock()
+        let started = clock.now
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await BoundedWaitTimedOut.wait(for: "a thing that never happens") { false }
+        }
+        let result = await task.result
+        #expect(throws: CancellationError.self) { try result.get() }
+        #expect(clock.now - started < .seconds(5))
+    }
 }

@@ -91,6 +91,27 @@ struct PreparedModelDownloadTests {
         #expect(!FileManager.default.fileExists(atPath: modelFile.path))
     }
 
+    @Test("The held answer count is 0, then 1 with a held request, then 0 after release")
+    func heldAnswerCountFollowsHeldRequests() async throws {
+        // Releases the held answer even when the test fails early.
+        defer { StubURLProtocol.reset() }
+        let url = try #require(URL(string: "https://stub.invalid/held-probe.bin"))
+        let session = StubURLProtocol.makeSession()
+        StubURLProtocol.holdAnswers(for: "held-probe.bin")
+        #expect(StubURLProtocol.heldAnswerCount == 0)
+
+        let request = Task { try await session.data(from: url) }
+        try await BoundedWaitTimedOut.wait(for: "the probe request to be held") {
+            StubURLProtocol.heldAnswerCount == 1
+        }
+        #expect(StubURLProtocol.statuses(for: "held-probe.bin") == [])
+
+        StubURLProtocol.releaseHeldAnswers()
+        _ = try await request.value
+        #expect(StubURLProtocol.heldAnswerCount == 0)
+        #expect(StubURLProtocol.statuses(for: "held-probe.bin") == [404])
+    }
+
     @Test("A model on disk is used while the same downloader still has a download in flight")
     func cachedModelIsUsedDuringDownload() async throws {
         defer { try? FileManager.default.removeItem(at: cache) }
