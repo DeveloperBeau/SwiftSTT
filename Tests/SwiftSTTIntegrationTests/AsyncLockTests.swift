@@ -111,10 +111,12 @@ struct AsyncLockTests {
         #expect(await lock.waiterCount == 0)
     }
 
-    @Test("3000 already cancelled background callers never queue for or acquire a held lock")
-    func cancelledBackgroundCallersNeverQueue() async throws {
+    @Test("3000 already cancelled callers never queue for or acquire a held lock")
+    func cancelledCallersNeverQueue() async throws {
         // A lock that queues a cancelled caller can be saved by its cancellation handler,
-        // depending on which runs first, so one caller does not show the fault.
+        // depending on which runs first, so one caller does not show the fault. The
+        // callers do not run at background priority: under load that priority can be
+        // starved for longer than the deadline of one round.
         let rounds = 3000
         var queued = 0
         var acquired = 0
@@ -125,7 +127,7 @@ struct AsyncLockTests {
             let log = LockEventLog()
             try await lock.acquire()
             log.startCaller(
-                "late", on: lock, keepsLock: true, priority: .background,
+                "late", on: lock, keepsLock: true, priority: .userInitiated,
                 cancelsItselfFirst: true)
             var wasQueued = false
             try await BoundedWaitTimedOut.wait(for: "a cancelled caller to end or queue") {
