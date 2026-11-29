@@ -4,7 +4,8 @@ import SwiftSTTKit
 import Synchronization
 import Testing
 
-/// Drives the download path of model preparation against ``StubURLProtocol``.
+/// Drives the download path of model preparation against ``StubURLProtocol``, and checks
+/// the stub's own counting and holding.
 ///
 /// Runs in the default gate. Every request goes to the stub, so no request leaves the
 /// machine. The tests share the stub's records, so they run one at a time and each
@@ -22,6 +23,14 @@ struct PreparedModelDownloadTests {
 
     private func modelFile() -> URL {
         cache.appendingPathComponent("tiny/tiny.bin")
+    }
+
+    /// Starts one stubbed request for `fileName` and returns without waiting for it.
+    private func startRequest(
+        for fileName: String, in session: URLSession
+    ) throws -> Task<Void, any Error> {
+        let url = try #require(URL(string: "https://stub.invalid/\(fileName)"))
+        return Task { _ = try await session.data(from: url) }
     }
 
     @Test("A missing model is downloaded and reported as downloaded")
@@ -95,21 +104,126 @@ struct PreparedModelDownloadTests {
     func heldAnswerCountFollowsHeldRequests() async throws {
         // Releases the held answer even when the test fails early.
         defer { StubURLProtocol.reset() }
-        let url = try #require(URL(string: "https://stub.invalid/held-probe.bin"))
         let session = StubURLProtocol.makeSession()
         StubURLProtocol.holdAnswers(for: "held-probe.bin")
         #expect(StubURLProtocol.heldAnswerCount == 0)
 
-        let request = Task { try await session.data(from: url) }
+        let request = try startRequest(for: "held-probe.bin", in: session)
         try await BoundedWaitTimedOut.wait(for: "the probe request to be held") {
             StubURLProtocol.heldAnswerCount == 1
         }
         #expect(StubURLProtocol.statuses(for: "held-probe.bin") == [])
 
         StubURLProtocol.releaseHeldAnswers()
-        _ = try await request.value
+        try await BoundedWaitTimedOut.value(of: request, for: "the released request to finish")
         #expect(StubURLProtocol.heldAnswerCount == 0)
         #expect(StubURLProtocol.statuses(for: "held-probe.bin") == [404])
+    }
+
+    @Test("Two requests for one file name are counted as two")
+    func requestsAreCountedPerFileName() async throws {
+        let session = StubURLProtocol.makeSession()
+
+        for (fileName, position) in [("twice.bin", 1), ("twice.bin", 2), ("once.bin", 3)] {
+            let request = try startRequest(for: fileName, in: session)
+            try await BoundedWaitTimedOut.value(of: request, for: "request \(position) to finish")
+        }
+
+        #expect(StubURLProtocol.requestCount(for: "twice.bin") == 2)
+        #expect(StubURLProtocol.requestCount(for: "once.bin") == 1)
+        #expect(StubURLProtocol.requestCount(for: "never.bin") == 0)
+        #expect(StubURLProtocol.allRequestCounts == ["twice.bin": 2, "once.bin": 1])
+        #expect(StubURLProtocol.statuses(for: "twice.bin") == [404, 404])
+        #expect(StubURLProtocol.statuses(for: "once.bin") == [404])
+        #expect(StubURLProtocol.statuses(for: "never.bin") == [])
+    }
+
+    @Test("A reset forgets the request counts, the statuses and the request action")
+    func resetForgetsRecords() async throws {
+        defer { StubURLProtocol.reset() }
+        let session = StubURLProtocol.makeSession()
+        let seen = Mutex<[String]>([])
+        StubURLProtocol.onRequest { fileName in seen.withLock { $0.append(fileName) } }
+        let first = try startRequest(for: "before.bin", in: session)
+        try await BoundedWaitTimedOut.value(of: first, for: "the request before the reset")
+
+        StubURLProtocol.reset()
+
+        #expect(StubURLProtocol.allRequestCounts == [:])
+        #expect(StubURLProtocol.statuses(for: "before.bin") == [])
+        let second = try startRequest(for: "after.bin", in: session)
+        try await BoundedWaitTimedOut.value(of: second, for: "the request after the reset")
+        #expect(seen.withLock { $0 } == ["before.bin"])
+    }
+
+    @Test("The request action sees its request counted and not yet answered")
+    func requestActionRunsBeforeAnswer() async throws {
+        defer { StubURLProtocol.reset() }
+        let seen = Mutex<[String]>([])
+        StubURLProtocol.onRequest { fileName in
+            // Outlasts the answer delay, so an answer already on its way would land here.
+            Thread.sleep(forTimeInterval: 0.5)
+            let count = StubURLProtocol.requestCount(for: fileName)
+            let statuses = StubURLProtocol.statuses(for: fileName)
+            seen.withLock { $0.append("\(fileName) \(count) \(statuses)") }
+        }
+
+        let request = try startRequest(for: "action.bin", in: StubURLProtocol.makeSession())
+        try await BoundedWaitTimedOut.value(of: request, for: "the watched request to finish")
+
+        #expect(seen.withLock { $0 } == ["action.bin 1 []"])
+    }
+
+    @Test("While one name is held, a request for another name is still answered")
+    func otherNameIsAnsweredWhileOneIsHeld() async throws {
+        // Releases the held answer even when the test fails early.
+        defer { StubURLProtocol.reset() }
+        let session = StubURLProtocol.makeSession()
+        StubURLProtocol.holdAnswers(for: "held.bin")
+        let held = try startRequest(for: "held.bin", in: session)
+        try await BoundedWaitTimedOut.wait(for: "the first request to be held") {
+            StubURLProtocol.heldAnswerCount == 1
+        }
+
+        let other = try startRequest(for: "other.bin", in: session)
+        try await BoundedWaitTimedOut.value(of: other, for: "the other name to be answered")
+
+        #expect(StubURLProtocol.statuses(for: "other.bin") == [404])
+        #expect(StubURLProtocol.heldAnswerCount == 1)
+        #expect(StubURLProtocol.statuses(for: "held.bin") == [])
+
+        StubURLProtocol.releaseHeldAnswers()
+        try await BoundedWaitTimedOut.value(of: held, for: "the held request to finish")
+        #expect(StubURLProtocol.statuses(for: "held.bin") == [404])
+    }
+
+    @Test("One release answers every held request and stops holding later ones")
+    func releaseAnswersEveryHeldRequest() async throws {
+        // Releases the held answers even when the test fails early.
+        defer { StubURLProtocol.reset() }
+        let session = StubURLProtocol.makeSession()
+        StubURLProtocol.holdAnswers(for: "first.bin")
+        StubURLProtocol.holdAnswers(for: "second.bin")
+        let held = try ["first.bin", "first.bin", "second.bin"].map {
+            try startRequest(for: $0, in: session)
+        }
+        try await BoundedWaitTimedOut.wait(for: "all three requests to be held") {
+            StubURLProtocol.heldAnswerCount == 3
+        }
+
+        StubURLProtocol.releaseHeldAnswers()
+
+        for (position, request) in held.enumerated() {
+            try await BoundedWaitTimedOut.value(
+                of: request, for: "held request \(position + 1) to finish")
+        }
+        #expect(StubURLProtocol.heldAnswerCount == 0)
+        #expect(StubURLProtocol.statuses(for: "first.bin") == [404, 404])
+        #expect(StubURLProtocol.statuses(for: "second.bin") == [404])
+
+        let later = try startRequest(for: "first.bin", in: session)
+        try await BoundedWaitTimedOut.value(of: later, for: "a request after the release")
+        #expect(StubURLProtocol.heldAnswerCount == 0)
     }
 
     @Test("A model on disk is used while the same downloader still has a download in flight")
@@ -142,15 +256,10 @@ struct PreparedModelDownloadTests {
         #expect(StubURLProtocol.statuses(for: "ggml-tiny.bin") == [])
 
         StubURLProtocol.releaseHeldAnswers()
-        let finished = Mutex(false)
         let drain = Task {
             for try await _ in inFlight {}
-            finished.withLock { $0 = true }
         }
-        try await BoundedWaitTimedOut.wait(for: "the released download to finish") {
-            finished.withLock { $0 }
-        }
-        try await drain.value
+        try await BoundedWaitTimedOut.value(of: drain, for: "the released download to finish")
         #expect(StubURLProtocol.requestCount(for: "ggml-tiny.bin") == 1)
     }
 
